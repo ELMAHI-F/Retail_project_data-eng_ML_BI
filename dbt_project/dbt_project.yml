@@ -1,0 +1,8 @@
+name: retail
+version: "1.0"
+profile: retail
+model-paths: ["models"]
+models:
+  retail:
+    staging: { +materialized: view, +schema: staging }
+    marts:   { +materialized: table, +schema: marts }

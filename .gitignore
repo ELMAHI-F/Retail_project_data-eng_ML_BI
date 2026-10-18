@@ -1,0 +1,9 @@
+@"
+.venv/
+data/
+*.duckdb
+*.duckdb.wal
+dbt_project/target/
+dbt_project/logs/
+__pycache__/
+"@ | Out-File -Encoding utf8 .gitignore
