@@ -2,5 +2,11 @@ retail:
   target: dev
   outputs:
     dev:
-      type: duckdb
-      path: ../warehouse.duckdb
+      type: postgres
+      host: "{{ env_var('WAREHOUSE_HOST', 'localhost') }}"
+      port: "{{ env_var('WAREHOUSE_PORT', '5433') | as_number }}"
+      user: retail
+      password: retail
+      dbname: retail
+      schema: public
+      threads: 4
