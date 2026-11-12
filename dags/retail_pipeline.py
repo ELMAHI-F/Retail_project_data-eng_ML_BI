@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 from airflow import DAG
-from airflow.operators.bash import BashOperator
+
+
 
 DBT = "/home/airflow/dbt_venv/bin/dbt"
 FLAGS = "--target-path /tmp/dbt_target --log-path /tmp/dbt_logs"
