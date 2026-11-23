@@ -11,6 +11,7 @@ x-airflow: &airflow
     WAREHOUSE_PORT: "5432"
     DBT_PROFILES_DIR: /opt/airflow/dbt_project
     RAW_DIR: /opt/airflow/data/raw
+    MLFLOW_TRACKING_URI: http://mlflow:5000
   volumes:
     - ./dags:/opt/airflow/dags
     - ./scripts:/opt/airflow/scripts

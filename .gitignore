@@ -10,3 +10,7 @@ __pycache__/
 .env
 dbt_project/.user.yml
 logs/
+
+mlflow.db
+mlruns/
+/feature_importance.csv

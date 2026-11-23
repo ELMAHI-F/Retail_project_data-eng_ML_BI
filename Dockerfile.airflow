@@ -3,3 +3,7 @@ RUN python -m venv /home/airflow/dbt_venv \
  && /home/airflow/dbt_venv/bin/pip install --no-cache-dir \
     "dbt-core==1.8.8" "dbt-postgres==1.8.2"
 RUN pip install --no-cache-dir pandas==2.1.4
+RUN python -m venv /home/airflow/ml_venv \
+ && /home/airflow/ml_venv/bin/pip install --no-cache-dir \
+    pandas==2.2.3 numpy==1.26.4 scikit-learn==1.5.2 \
+    sqlalchemy==2.0.36 psycopg2-binary==2.9.10 mlflow-skinny==2.16.2
