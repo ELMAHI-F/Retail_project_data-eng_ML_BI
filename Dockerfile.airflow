@@ -1,9 +1,31 @@
 FROM apache/airflow:2.10.5-python3.11
+
+# dbt venv
 RUN python -m venv /home/airflow/dbt_venv \
  && /home/airflow/dbt_venv/bin/pip install --no-cache-dir \
     "dbt-core==1.8.8" "dbt-postgres==1.8.2"
+
+# Airflow base: pandas for ingest
 RUN pip install --no-cache-dir pandas==2.1.4
+
+# ML venv — V4: adds optuna, shap, gradio, google-generativeai
 RUN python -m venv /home/airflow/ml_venv \
  && /home/airflow/ml_venv/bin/pip install --no-cache-dir \
-    pandas==2.2.3 numpy==1.26.4 scikit-learn==1.5.2 \
-    sqlalchemy==2.0.36 psycopg2-binary==2.9.10 mlflow-skinny==2.16.2
+    pandas==2.2.3 \
+    numpy==1.26.4 \
+    scikit-learn==1.5.2 \
+    sqlalchemy==2.0.36 \
+    psycopg2-binary==2.9.10 \
+    mlflow-skinny==2.16.2 \
+    optuna==3.5.0 \
+    shap==0.45.1
+
+# AI assistant venv — Gradio UI + Gemini
+RUN python -m venv /home/airflow/assistant_venv \
+ && /home/airflow/assistant_venv/bin/pip install --no-cache-dir \
+    gradio==4.44.1 \
+    duckdb==0.10.3 \
+    google-generativeai==0.7.2 \
+    python-dotenv==1.0.1 \
+    pandas==2.2.3 \
+    psycopg2-binary==2.9.10

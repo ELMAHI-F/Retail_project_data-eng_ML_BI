@@ -1,317 +1,221 @@
+{#
+  ml_late_features : one row per delivered order, features known AT PURCHASE TIME only.
+  Label: label_is_late (actual delivery later than the promised date).
 
-with items as (
+  History features (seller / category / route / destination / platform) come from the
+  entity_history macro: they only use deliveries completed strictly before the purchase.
+  Rates are smoothed (Bayesian shrinkage) so that entities with little history stay
+  close to the global rate instead of producing 0% / 100% noise.
+#}
+{% set K_ALL = 20 %}
+{% set K_REC = 10 %}
 
-    -- Aggregate products belonging to each order
+with item_lines as (
     select
-        i.order_id,
-
-        sum(i.price) as price,
-        sum(i.freight_value) as freight,
-        count(*) as n_items,
-        sum(p.product_weight_g) as weight_g,
-
-        count(distinct i.seller_id) as n_sellers,
-        count(distinct p.category) as n_categories,
-
-        mode() within group (
-            order by p.category
-        ) as main_category
-
-    from {{ ref('stg_order_items') }} i
-
-    join {{ ref('stg_products') }} p
-        on i.product_id = p.product_id
-
-    group by i.order_id
-
-),
-
--- One row per order and seller
-seller_order as (
-
-    select distinct
         i.order_id,
         i.seller_id,
-        s.seller_state
-
+        p.category,
+        i.price,
+        i.freight_value,
+        p.product_weight_g,
+        rp.product_length_cm * rp.product_height_cm * rp.product_width_cm as volume_cm3
     from {{ ref('stg_order_items') }} i
-
-    join {{ ref('stg_sellers') }} s
-        on i.seller_id = s.seller_id
-
+    join {{ ref('stg_products') }} p on i.product_id = p.product_id
+    left join {{ source('raw', 'products') }} rp on i.product_id = rp.product_id
 ),
 
--- Order-level seller geography
-seller_geo as (
-
-    select
-        so.order_id,
-
-        count(distinct so.seller_id) as n_sellers,
-
-        count(distinct so.seller_state)
-            as seller_state_count,
-
-        mode() within group (
-            order by so.seller_state
-        ) as main_seller_state,
-
-        avg(
-            case
-                when so.seller_state = c.customer_state
-                then 1.0
-                else 0.0
-            end
-        ) as same_state_seller_ratio
-
-    from seller_order so
-
-    join {{ ref('stg_orders') }} o
-        on so.order_id = o.order_id
-
-    join {{ ref('stg_customers') }} c
-        on o.customer_id = c.customer_id
-
-    group by
-        so.order_id,
-        c.customer_state
-
-),
-
--- Historical seller performance
--- Only previously completed deliveries are considered
-seller_history as (
-
-    select
-        current_so.order_id,
-        current_so.seller_id,
-
-        count(previous_f.order_id)
-            as seller_history_orders,
-
-        avg(previous_f.is_late::numeric)
-            as seller_late_rate,
-
-        avg(previous_f.delivery_days)
-            as seller_avg_delivery_days
-
-    from seller_order current_so
-
-    join {{ ref('stg_orders') }} current_o
-        on current_so.order_id = current_o.order_id
-
-    left join seller_order previous_so
-        on current_so.seller_id = previous_so.seller_id
-       and previous_so.order_id <> current_so.order_id
-
-    left join {{ ref('stg_orders') }} previous_o
-        on previous_so.order_id = previous_o.order_id
-       and previous_o.delivered_at < current_o.purchased_at
-       and previous_o.order_status = 'delivered'
-       and previous_o.has_valid_dates
-
-    -- IMPORTANT: join through previous_o, not previous_so
-    left join {{ ref('fct_orders') }} previous_f
-        on previous_o.order_id = previous_f.order_id
-       and previous_f.is_late is not null
-
-    where current_o.purchased_at is not null
-
-    group by
-        current_so.order_id,
-        current_so.seller_id
-
-),
-
--- Aggregate seller history to order level
-order_seller_history as (
-
+items as (
     select
         order_id,
-
-        avg(seller_late_rate)
-            as seller_late_rate_avg,
-
-        max(seller_late_rate)
-            as seller_late_rate_max,
-
-        avg(seller_avg_delivery_days)
-            as seller_avg_delivery_days,
-
-        avg(seller_history_orders::numeric)
-            as seller_history_orders_avg
-
-    from seller_history
-
+        sum(price)                    as price,
+        sum(freight_value)            as freight,
+        count(*)                      as n_items,
+        sum(product_weight_g)         as weight_g,
+        sum(volume_cm3)               as volume_cm3,
+        count(distinct seller_id)     as n_sellers,
+        count(distinct category)      as n_categories
+    from item_lines
     group by order_id
-
 ),
 
--- One row per order and product category
-category_order as (
-
-    select distinct
-        i.order_id,
-        p.category
-
-    from {{ ref('stg_order_items') }} i
-
-    join {{ ref('stg_products') }} p
-        on i.product_id = p.product_id
-
-    where p.category is not null
-
+-- primary seller / category = the one carrying the most revenue in the order
+primary_seller as (
+    select order_id, seller_id
+    from (
+        select order_id, seller_id,
+               row_number() over (partition by order_id
+                                  order by sum(price) desc, seller_id) as rn
+        from item_lines
+        group by order_id, seller_id
+    ) t
+    where rn = 1
 ),
 
--- Historical category delivery performance
-category_history as (
+primary_category as (
+    select order_id, category
+    from (
+        select order_id, category,
+               row_number() over (partition by order_id
+                                  order by sum(price) desc, category) as rn
+        from item_lines
+        group by order_id, category
+    ) t
+    where rn = 1
+),
 
+-- every order (any status) with its entities; is_eligible = usable training row / delivery event
+base as (
     select
-        current_co.order_id,
-        current_co.category,
-
-        count(previous_f.order_id)
-            as category_history_orders,
-
-        avg(previous_f.is_late::numeric)
-            as category_late_rate,
-
-        avg(previous_f.delivery_days)
-            as category_avg_delivery_days
-
-    from category_order current_co
-
-    join {{ ref('stg_orders') }} current_o
-        on current_co.order_id = current_o.order_id
-
-    left join category_order previous_co
-        on current_co.category = previous_co.category
-       and previous_co.order_id <> current_co.order_id
-
-    left join {{ ref('stg_orders') }} previous_o
-        on previous_co.order_id = previous_o.order_id
-       and previous_o.delivered_at < current_o.purchased_at
-       and previous_o.order_status = 'delivered'
-       and previous_o.has_valid_dates
-
-    -- IMPORTANT: join through previous_o, not previous_co
-    left join {{ ref('fct_orders') }} previous_f
-        on previous_o.order_id = previous_f.order_id
-       and previous_f.is_late is not null
-
-    where current_o.purchased_at is not null
-
-    group by
-        current_co.order_id,
-        current_co.category
-
+        o.order_id,
+        o.purchased_at,
+        o.estimated_delivery_at,
+        (o.estimated_delivery_at::date - o.purchased_at::date) as estimated_days,
+        extract(epoch from o.purchased_at)::double precision  as purchase_ts,
+        extract(epoch from o.delivered_at)::double precision  as delivered_ts,
+        ps.seller_id                                          as seller_id,
+        pc.category                                           as category,
+        s.seller_state                                        as seller_state,
+        c.customer_state                                      as dest,
+        s.seller_state || '>' || c.customer_state             as route,
+        (o.order_status = 'delivered'
+         and o.has_valid_dates
+         and f.is_late is not null)                           as is_eligible,
+        coalesce(f.is_late, 0)                                as late,
+        coalesce(f.delivery_days, 0)                          as delivery_days,
+        f.is_late                                             as label
+    from {{ ref('stg_orders') }} o
+    join {{ ref('stg_customers') }} c  on o.customer_id = c.customer_id
+    join primary_seller ps             on o.order_id = ps.order_id
+    join primary_category pc           on o.order_id = pc.order_id
+    join {{ ref('stg_sellers') }} s    on ps.seller_id = s.seller_id
+    left join {{ ref('fct_orders') }} f on o.order_id = f.order_id
 ),
 
--- Aggregate category history to order level
-order_category_history as (
-
+joined as (
     select
-        order_id,
+        b.order_id,
+        b.purchased_at,
+        b.estimated_delivery_at,
+        b.estimated_days,
+        b.seller_id,
+        b.category,
+        b.seller_state,
+        b.dest,
+        b.label
+        {% for p in ['s', 'c', 'r', 'd', 'g'] %}
+        {% for m in ['n_all', 'late_all', 'days_all', 'n_rec', 'late_rec', 'days_rec', 'purch_rec'] %}
+        , {{ p }}.{{ p }}_{{ m }}
+        {% endfor %}
+        {% endfor %}
+    from base b
+    left join ({{ entity_history('seller_id', 's', 90, 14) }}) s on b.order_id = s.order_id
+    left join ({{ entity_history('category',  'c', 90, 14) }}) c on b.order_id = c.order_id
+    left join ({{ entity_history('route',     'r', 90, 14) }}) r on b.order_id = r.order_id
+    left join ({{ entity_history('dest',      'd', 30,  7) }}) d on b.order_id = d.order_id
+    left join ({{ entity_history("'all'",     'g', 30,  7) }}) g on b.order_id = g.order_id
+    where b.is_eligible
+),
 
-        avg(category_late_rate)
-            as category_late_rate_avg,
+-- global running averages = the prior used for shrinkage (also time-causal)
+with_prior as (
+    select
+        j.*,
+        j.g_late_all::double precision / nullif(j.g_n_all, 0) as p_late,
+        j.g_days_all::double precision / nullif(j.g_n_all, 0) as p_days
+    from joined j
+),
 
-        max(category_late_rate)
-            as category_late_rate_max,
+-- level 1: all-time rates shrunk toward the global prior
+sm1 as (
+    select
+        w.*
+        {% for p in ['s', 'c', 'r', 'd'] %}
+        , ({{ p }}_late_all + {{ K_ALL }} * p_late) / ({{ p }}_n_all + {{ K_ALL }}) as {{ p }}_late_sm
+        , ({{ p }}_days_all + {{ K_ALL }} * p_days) / ({{ p }}_n_all + {{ K_ALL }}) as {{ p }}_days_sm
+        {% endfor %}
+    from with_prior w
+),
 
-        avg(category_avg_delivery_days)
-            as category_avg_delivery_days,
-
-        avg(category_history_orders::numeric)
-            as category_history_orders_avg
-
-    from category_history
-
-    group by order_id
-
+-- level 2: recent rates shrunk toward the entity's own all-time rate
+sm2 as (
+    select
+        m.*
+        {% for p in ['s', 'c', 'r', 'd'] %}
+        , ({{ p }}_late_rec + {{ K_REC }} * {{ p }}_late_sm) / ({{ p }}_n_rec + {{ K_REC }}) as {{ p }}_late_rec_sm
+        , ({{ p }}_days_rec + {{ K_REC }} * {{ p }}_days_sm) / ({{ p }}_n_rec + {{ K_REC }}) as {{ p }}_days_rec_sm
+        {% endfor %}
+        , (g_late_rec + {{ K_REC }} * p_late) / (g_n_rec + {{ K_REC }}) as g_late_rec_sm
+        , (g_days_rec + {{ K_REC }} * p_days) / (g_n_rec + {{ K_REC }}) as g_days_rec_sm
+    from sm1 m
 )
 
--- Final ML dataset
 select
+    x.order_id,
+    x.purchased_at::date                                   as order_date,
+    x.seller_id                                            as primary_seller_id,   -- kept for tests, not a feature
 
-    o.order_id,
+    -- calendar
+    extract(isodow from x.purchased_at)::int               as purchase_dow,
+    extract(month  from x.purchased_at)::int               as purchase_month,
+    extract(week   from x.purchased_at)::int               as purchase_week,
+    extract(hour   from x.purchased_at)::int               as purchase_hour,
+    x.estimated_days,
 
-    o.purchased_at::date as order_date,
+    -- geography
+    x.dest                                                 as customer_state,
+    x.seller_state,
+    x.category                                             as main_category,
+    (x.seller_state = x.dest)::int                          as same_state,
 
-    extract(isodow from o.purchased_at)::int
-        as purchase_dow,
-
-    extract(month from o.purchased_at)::int
-        as purchase_month,
-
-    extract(week from o.purchased_at)::int
-        as purchase_week,
-
-    (
-        o.estimated_delivery_at::date -
-        o.purchased_at::date
-    ) as estimated_days,
-
-    c.customer_state,
-
-    sg.main_seller_state,
-
-    sg.seller_state_count,
-
-    sg.same_state_seller_ratio,
-
-    it.main_category,
-
+    -- order content
     it.price,
     it.freight,
     it.n_items,
     it.weight_g,
-
+    it.volume_cm3,
     it.n_sellers,
     it.n_categories,
+    it.freight / nullif(it.price, 0)                       as freight_to_price_ratio,
+    it.weight_g / nullif(it.n_items, 0)                    as avg_item_weight_g,
 
-    it.freight / nullif(it.price, 0)
-        as freight_to_price_ratio,
+    -- seller history
+    x.s_n_all                                              as seller_n_orders,
+    x.s_late_all                                           as seller_late_cnt,     -- raw count, used by the leakage test
+    x.s_late_sm                                            as seller_late_rate,
+    x.s_late_rec_sm                                        as seller_late_rate_recent,
+    x.s_days_sm                                            as seller_avg_days,
+    x.s_purch_rec                                          as seller_orders_14d,
 
-    it.weight_g / nullif(it.n_items, 0)
-        as avg_item_weight_g,
+    -- category history
+    x.c_late_sm                                            as category_late_rate,
+    x.c_late_rec_sm                                        as category_late_rate_recent,
+    x.c_days_sm                                            as category_avg_days,
 
-    -- Historical seller features
-    sh.seller_late_rate_avg,
-    sh.seller_late_rate_max,
-    sh.seller_avg_delivery_days,
-    sh.seller_history_orders_avg,
+    -- route (seller state > customer state) history
+    x.r_n_all                                              as route_n_orders,
+    x.r_late_sm                                            as route_late_rate,
+    x.r_late_rec_sm                                        as route_late_rate_recent,
+    x.r_days_sm                                            as route_avg_days,
+    x.r_purch_rec                                          as route_orders_14d,
 
-    -- Historical category features
-    ch.category_late_rate_avg,
-    ch.category_late_rate_max,
-    ch.category_avg_delivery_days,
-    ch.category_history_orders_avg,
+    -- destination history
+    x.d_late_sm                                            as dest_late_rate,
+    x.d_late_rec_sm                                        as dest_late_rate_recent,
+    x.d_days_sm                                            as dest_avg_days,
+    x.d_purch_rec                                          as dest_orders_7d,
 
-    -- Target: late if actual delivery date
-    -- is later than estimated delivery date
-    f.is_late as label_is_late
+    -- platform-wide state (carrier congestion / seasonality / drift)
+    x.g_late_rec_sm                                        as platform_late_rate_30d,
+    x.g_days_rec_sm                                        as platform_avg_days_30d,
+    x.g_purch_rec                                          as platform_orders_7d,
 
-from {{ ref('stg_orders') }} o
+    -- how generous is the promise compared with what is usually delivered?
+    (x.estimated_days - x.r_days_sm)                   as slack_vs_route,
+    (x.estimated_days - x.s_days_sm)                   as slack_vs_seller,
+    (x.estimated_days - x.d_days_sm)                   as slack_vs_dest,
 
-join {{ ref('stg_customers') }} c
-    on o.customer_id = c.customer_id
+    -- label
+    x.label                                                as label_is_late
 
-join items it
-    on o.order_id = it.order_id
-
-join seller_geo sg
-    on o.order_id = sg.order_id
-
-join {{ ref('fct_orders') }} f
-    on o.order_id = f.order_id
-
-left join order_seller_history sh
-    on o.order_id = sh.order_id
-
-left join order_category_history ch
-    on o.order_id = ch.order_id
-
-where o.order_status = 'delivered'
-  and o.has_valid_dates
-  and f.is_late is not null
+from sm2 x
+join items it on x.order_id = it.order_id

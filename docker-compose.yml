@@ -12,11 +12,14 @@ x-airflow: &airflow
     DBT_PROFILES_DIR: /opt/airflow/dbt_project
     RAW_DIR: /opt/airflow/data/raw
     MLFLOW_TRACKING_URI: http://mlflow:5000
+    # Pass through your Gemini key for the AI assistant (optional)
+    GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   volumes:
     - ./dags:/opt/airflow/dags
     - ./scripts:/opt/airflow/scripts
     - ./dbt_project:/opt/airflow/dbt_project
     - ./data:/opt/airflow/data
+    - ./app:/opt/airflow/app
 
 services:
   warehouse:
@@ -79,6 +82,23 @@ services:
       --serve-artifacts
     ports: ["5000:5000"]
     volumes: [mlflow-data:/mlflow]
+    restart: unless-stopped
+
+  # AI assistant — Gradio web UI (dedicated image, packages baked in)
+  ai-assistant:
+    build:
+      context: .
+      dockerfile: Dockerfile.assistant
+    ports: ["7860:7860"]
+    environment:
+      WAREHOUSE_HOST: warehouse
+      WAREHOUSE_PORT: "5432"
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      PORT: "7860"
+    volumes:
+      - ./app/ai_assistant.py:/app/ai_assistant.py
+    depends_on:
+      warehouse: { condition: service_healthy }
     restart: unless-stopped
 
 volumes:

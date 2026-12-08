@@ -8,7 +8,8 @@ from airflow.operators.bash import BashOperator
 DBT = "/home/airflow/dbt_venv/bin/dbt"
 FLAGS = "--target-path /tmp/dbt_target --log-path /tmp/dbt_logs"
 PROJECT = "/opt/airflow/dbt_project"
-ML = "/home/airflow/ml_venv/bin/python"
+ML  = "/home/airflow/ml_venv/bin/python"
+AST = "/home/airflow/assistant_venv/bin/python"
 
 with DAG(
     dag_id="retail_pipeline",
@@ -39,8 +40,14 @@ with DAG(
     )
 
     ml_train = BashOperator(
-        task_id="ml_train_late_model",
-        bash_command=f"cd /tmp && {ML} /opt/airflow/scripts/train_late_model.py",
+        task_id="ml_train_late_model_v4",
+        bash_command=(
+            "cd /tmp && "
+            "WAREHOUSE_HOST=$WAREHOUSE_HOST "
+            "WAREHOUSE_PORT=$WAREHOUSE_PORT "
+            "MLFLOW_TRACKING_URI=$MLFLOW_TRACKING_URI "
+            f"N_TRIALS=50 {ML} /opt/airflow/scripts/train_late_model_v4.py"
+        ),
     )
 
     ingest >> dbt_run >> dbt_test >> ml_train

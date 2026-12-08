@@ -1,0 +1,36 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install system dependencies needed by psycopg2
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc libpq-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+# Install Python packages in separate layers for better caching
+RUN pip install --no-cache-dir --timeout=120 \
+    pandas==2.2.3 \
+    psycopg2-binary==2.9.10 \
+    sqlalchemy==2.0.36
+
+RUN pip install --no-cache-dir --timeout=120 \
+    gradio==4.44.1
+
+RUN pip install --no-cache-dir --timeout=120 \
+    google-generativeai==0.7.2 \
+    python-dotenv==1.0.1
+
+# Pin huggingface_hub<0.26, pydantic 2.9.2, fastapi 0.115.2 for gradio 4.44.1 compatibility
+# and install tabulate for pandas DataFrame.to_markdown()
+RUN pip install --no-cache-dir --timeout=120 \
+    "huggingface_hub>=0.24,<0.26" \
+    "pydantic==2.9.2" \
+    "fastapi==0.115.2" \
+    "starlette==0.38.6" \
+    tabulate>=0.9.0
+
+COPY app/ai_assistant.py .
+
+EXPOSE 7860
+
+CMD ["python", "ai_assistant.py"]

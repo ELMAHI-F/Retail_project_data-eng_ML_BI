@@ -1,0 +1,17 @@
+version: 2
+models:
+  - name: ml_late_features
+    description: One row per delivered order with point-in-time features and the late label.
+    columns:
+      - name: order_id
+        tests: [unique, not_null]
+      - name: label_is_late
+        tests:
+          - not_null
+          - accepted_values:
+              values: [0, 1]
+              quote: false
+      - name: seller_n_orders
+        tests: [not_null]
+      - name: customer_state
+        tests: [not_null]
