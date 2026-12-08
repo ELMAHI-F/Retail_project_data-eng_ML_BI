@@ -26,7 +26,7 @@ import mlflow
 import mlflow.sklearn
 import numpy as np
 import pandas as pd
-import shap
+
 import optuna
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
